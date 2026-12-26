@@ -5,6 +5,7 @@ import 'package:lichess_mobile/src/db/secure_storage.dart';
 import 'package:lichess_mobile/src/model/offline_computer/chatgpt_auth.dart';
 import 'package:lichess_mobile/src/model/offline_computer/explain_position.dart';
 import 'package:lichess_mobile/src/model/offline_computer/openai_coach.dart';
+import 'package:lichess_mobile/src/utils/system.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -38,6 +39,8 @@ class _ExplainSheetState extends State<ExplainSheet> {
   bool _usePlan = true;
   bool _planReady = false;
   ChatGptLogin? _login;
+  String? _loginStatus;
+  bool _browserChecked = false;
   String? _answerModel;
 
   void _resetAnswer() {
@@ -46,25 +49,39 @@ class _ExplainSheetState extends State<ExplainSheet> {
     _error = null;
   }
 
-  Future<void> _connect([String? client]) async {
+  Future<bool> _openBrowser(Uri uri) async {
+    if (await System.instance.openChatGptTab(uri)) return true;
+    return launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _connect([String? client]) => _runBrowser(client: client);
+
+  Future<void> _runBrowser({String? client, bool checkOnly = false}) async {
     if (_login != null || _request != null || _loadingKey) return;
     FocusScope.of(context).unfocus();
-    final login = ChatGptLogin();
+    final login = ChatGptLogin(
+      onProgress: (message) {
+        if (mounted) setState(() => _loginStatus = message);
+      },
+    );
     setState(() {
       _login = login;
+      _loginStatus = null;
+      _browserChecked = false;
       _resetAnswer();
     });
     try {
+      if (checkOnly) {
+        await login.checkBrowser(_openBrowser);
+        if (mounted && !login.cancelled) setState(() => _browserChecked = true);
+        return;
+      }
       if (!_planReady) {
         await _accounts.load();
         if (!mounted) return;
         _planReady = true;
       }
-      await _accounts.connect(
-        login,
-        (uri) => launchUrl(uri, mode: LaunchMode.externalApplication),
-        id: client,
-      );
+      await _accounts.connect(login, _openBrowser, id: client);
       if (!mounted || login.cancelled) return;
       if (_accounts.showWelcome) {
         await showDialog<void>(
@@ -82,13 +99,19 @@ class _ExplainSheetState extends State<ExplainSheet> {
         await _accounts.dismissWelcome();
       }
     } on CoachError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && !login.cancelled) setState(() => _error = e.message);
     } on TimeoutException {
-      if (mounted)
-        setState(() => _error = 'Sign-in timed out. Open a fresh sign-in and return here.');
+      if (mounted && !login.cancelled) {
+        setState(() => _error = 'OpenAI did not respond in time. Start a fresh sign-in.');
+      }
     } catch (_) {
-      if (mounted)
-        setState(() => _error = 'Could not complete sign-in. Check your connection and try again.');
+      if (mounted && !login.cancelled) {
+        setState(
+          () => _error = checkOnly
+              ? 'Could not run the browser check. Check your default browser and try again.'
+              : 'Could not complete sign-in. Check your connection and try again.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _login = null);
     }
@@ -339,8 +362,8 @@ class _ExplainSheetState extends State<ExplainSheet> {
                   if (_login != null) ...[
                     const LinearProgressIndicator(),
                     const SizedBox(height: 8),
-                    const Text('Finish sign-in in your browser, then return here.'),
-                    TextButton(onPressed: _login!.cancel, child: const Text('Cancel sign-in')),
+                    Text(_loginStatus ?? 'Preparing browser…'),
+                    TextButton(onPressed: _login!.cancel, child: const Text('Cancel')),
                   ] else ...[
                     if (_accounts.active case final id?) ...[
                       Text(
@@ -394,6 +417,16 @@ class _ExplainSheetState extends State<ExplainSheet> {
                         onPressed: busy ? null : _connect,
                         child: const Text('Add another ChatGPT account'),
                       ),
+                    if (!_accounts.enabled) ...[
+                      TextButton(
+                        onPressed: busy ? null : () => _runBrowser(checkOnly: true),
+                        child: const Text('Check browser connection'),
+                      ),
+                      if (_browserChecked)
+                        const Text(
+                          'Your browser reached the app. If Allow still spins, try another browser or switch networks before signing in again.',
+                        ),
+                    ],
                   ],
                   const SizedBox(height: 10),
                 ] else if (_savedKey == null) ...[

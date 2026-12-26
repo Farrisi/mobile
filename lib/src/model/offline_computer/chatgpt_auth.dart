@@ -98,15 +98,25 @@ Future<({String subject, String? email})> verifyChatGptIdentity({
 
 /// One browser round trip. Bind first, use a random local port, and never echo callback data.
 class ChatGptLogin {
+  ChatGptLogin({this.onProgress});
+
+  final void Function(String)? onProgress;
   final _cancel = Completer<void>();
-  HttpServer? _server;
 
   void cancel() {
-    if (!_cancel.isCompleted) _cancel.complete();
-    unawaited(_server?.close(force: true));
+    if (!cancelled) _cancel.complete();
   }
 
   bool get cancelled => _cancel.isCompleted;
+
+  /// Exercise the same browser and local listener without an account or an authorization request.
+  Future<void> checkBrowser(Future<bool> Function(Uri) openBrowser) async {
+    await _roundTrip(
+      openBrowser: openBrowser,
+      checkOnly: true,
+      destination: (redirect, state) => redirect.replace(queryParameters: {'state': state}),
+    );
+  }
 
   Future<({String client, String code, String verifier, String redirect, String nonce})> authorize({
     required String host,
@@ -115,40 +125,81 @@ class ChatGptLogin {
     String? idHint,
     bool askConsent = false,
   }) async {
-    final server = _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final redirect = 'http://127.0.0.1:${server.port}/auth/callback';
-    final state = _secret();
     final verifier = _secret();
     final nonce = _secret();
-    final authorize = Uri.https('auth.openai.com', '/api/accounts/authorize', {
-      'client_id': clientId ?? _dynamic,
-      if (clientId == null) 'agent_name_hint': 'Practice Explain 2',
-      if (clientId != null && idHint != null) 'id_token_hint': idHint,
-      if (askConsent) 'prompt': 'consent',
-      'ext_agent_host_id': host,
-      'response_type': 'code',
-      'redirect_uri': redirect,
-      'scope': 'openid profile email offline_access resource.invoke $_direct',
-      'resource': _resource,
-      'state': state,
-      'nonce': nonce,
-      'code_challenge_method': 'S256',
-      'code_challenge': _url64(sha256.convert(ascii.encode(verifier)).bytes),
-    });
+    final reply = await _roundTrip(
+      openBrowser: openBrowser,
+      destination: (redirect, state) => Uri.https('auth.openai.com', '/api/accounts/authorize', {
+        'client_id': clientId ?? _dynamic,
+        if (clientId == null) 'agent_name_hint': 'Practice Explain 3',
+        if (clientId != null && idHint != null) 'id_token_hint': idHint,
+        if (askConsent) 'prompt': 'consent',
+        'ext_agent_host_id': host,
+        'response_type': 'code',
+        'redirect_uri': redirect.toString(),
+        'scope': 'openid profile email offline_access resource.invoke $_direct',
+        'resource': _resource,
+        'state': state,
+        'nonce': nonce,
+        'code_challenge_method': 'S256',
+        'code_challenge': _url64(sha256.convert(ascii.encode(verifier)).bytes),
+      }),
+    );
+    final q = reply.parameters;
+    if (q.containsKey('error')) {
+      throw const CoachError('ChatGPT sign-in was canceled or declined.');
+    }
+    final client = q['client_id'] ?? clientId;
+    final code = q['code'];
+    if (client == null ||
+        client.isEmpty ||
+        client == _dynamic ||
+        code == null ||
+        code.isEmpty ||
+        (clientId != null && clientId != client) ||
+        (q['iss'] != null && q['iss'] != _issuer)) {
+      throw const CoachError('The browser returned an incomplete or mismatched sign-in.');
+    }
+    return (client: client, code: code, verifier: verifier, redirect: reply.redirect, nonce: nonce);
+  }
+
+  Future<({Map<String, String> parameters, String redirect})> _roundTrip({
+    required Future<bool> Function(Uri) openBrowser,
+    required Uri Function(Uri, String) destination,
+    bool checkOnly = false,
+  }) async {
+    final state = _secret();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final redirect = Uri.http(
+      '127.0.0.1:${server.port}',
+      checkOnly ? '/browser-check' : '/auth/callback',
+    );
     final result = Completer<Map<String, String>?>();
+    final pageSent = Completer<void>();
     final sub = server.listen(
       (req) async {
-        final res = req.response;
+        var accepted = false;
         try {
           final q = req.uri.queryParameters;
           final valid =
+              !cancelled &&
               !result.isCompleted &&
               req.method == 'GET' &&
-              req.headers.host == '127.0.0.1' &&
-              req.headers.port == server.port &&
-              req.uri.path == '/auth/callback' &&
+              req.headers.host == redirect.host &&
+              req.headers.port == redirect.port &&
+              req.uri.path == redirect.path &&
               q['state'] == state &&
               req.uri.queryParametersAll.values.every((v) => v.length == 1);
+          if (valid) {
+            // Claim the first matching reply before touching the socket. The browser can close
+            // the tab or drop its connection before it reads the confirmation page.
+            accepted = true;
+            result.complete(q);
+          } else if (!cancelled && !result.isCompleted && req.uri.path == redirect.path) {
+            onProgress?.call('Ignored an invalid browser reply. Use the newest sign-in tab.');
+          }
+          final res = req.response;
+          res.persistentConnection = false;
           res.headers.set('Cache-Control', 'no-store');
           res.headers.set('Referrer-Policy', 'no-referrer');
           res.headers.set('Content-Security-Policy', "default-src 'none'");
@@ -157,16 +208,18 @@ class ChatGptLogin {
             res.statusCode = HttpStatus.badRequest;
             res.write('Invalid or expired request.');
           } else {
+            final heading = checkOnly ? 'Browser connection works' : 'Return to Practice Explain 3';
             res.write(
-              '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Practice Explain 2</title><h2>Return to Practice Explain 2</h2><p>Close this tab and switch back to the app to see your sign-in status.</p>',
+              '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">'
+              '<title>Practice Explain 3</title><h2>$heading</h2>'
+              '<p>Close this tab to continue in Practice Explain 3.</p>',
             );
-            await res.close();
-            if (!result.isCompleted) result.complete(q);
-            return;
           }
           await res.close();
         } catch (_) {
-          // Closing the browser or the sheet can interrupt the loopback response.
+          // The response page is best effort and cannot invalidate an accepted reply.
+        } finally {
+          if (accepted) pageSent.complete();
         }
       },
       onError: (Object _) {
@@ -174,32 +227,33 @@ class ChatGptLogin {
       },
     );
     try {
-      if (cancelled || !await openBrowser(authorize)) {
-        throw const CoachError('Could not open sign-in. Check your default browser.');
+      onProgress?.call(
+        checkOnly ? 'Testing the browser connection on this phone…' : 'Waiting for the browser to return. If Allow keeps spinning, close the tab, cancel here and run Check browser connection.',
+      );
+      Future<Map<String, String>?> launch() async {
+        if (cancelled || !await openBrowser(destination(redirect, state))) {
+          throw const CoachError('Could not open the browser. Check your default browser.');
+        }
+        return result.future;
       }
-      final q = await Future.any([
-        result.future,
-        _cancel.future.then<Map<String, String>?>((_) => null),
-      ]).timeout(const Duration(minutes: 5));
-      if (q == null || q.containsKey('error')) {
-        throw const CoachError('ChatGPT sign-in was canceled or declined.');
-      }
-      final client = q['client_id'] ?? clientId;
-      final code = q['code'];
-      if (client == null ||
-          client.isEmpty ||
-          client == _dynamic ||
-          code == null ||
-          code.isEmpty ||
-          (clientId != null && clientId != client) ||
-          (q['iss'] != null && q['iss'] != _issuer)) {
-        throw const CoachError('The browser returned an incomplete or mismatched sign-in.');
-      }
-      return (client: client, code: code, verifier: verifier, redirect: redirect, nonce: nonce);
+
+      final q = await Future.any([launch(), _cancel.future.then<Map<String, String>?>((_) => null)])
+          .timeout(
+            checkOnly ? const Duration(seconds: 25) : const Duration(minutes: 5),
+            onTimeout: () => throw CoachError(
+              checkOnly
+                  ? 'The browser did not reach this app. Try another default browser and check again.'
+                  : 'No sign-in reply arrived. Run Check browser connection before trying again.',
+            ),
+          );
+      if (cancelled) throw const CoachError('Sign-in canceled.');
+      if (q == null) throw const CoachError('The local browser connection was interrupted.');
+      await pageSent.future.timeout(const Duration(seconds: 1), onTimeout: () {});
+      return (parameters: q, redirect: redirect.toString());
     } finally {
+      if (!result.isCompleted) result.complete(null);
       await sub.cancel();
       await server.close(force: true);
-      _server = null;
     }
   }
 }
@@ -319,6 +373,7 @@ class ChatGptAccounts {
           askConsent: prior?['access_token'] != null && !_hasGrant(prior!),
         );
         if (login.cancelled) return;
+        login.onProgress?.call('Browser reply received. Connecting to OpenAI…');
         final client = attempt.client;
         final _Json response;
         try {
@@ -336,6 +391,8 @@ class ChatGptAccounts {
         } on _GrantError {
           throw const CoachError('OpenAI could not complete sign-in. Please start a new sign-in.');
         }
+        if (login.cancelled) return;
+        login.onProgress?.call('Verifying the ChatGPT account…');
         final token = _field(response, 'id_token');
         final identity = await verifyChatGptIdentity(
           token: token,

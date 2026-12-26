@@ -8,6 +8,8 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -104,6 +106,9 @@ class MainActivity: FlutterActivity() {
           "getDefaultBrowser" -> {
             result.success(getDefaultBrowserInfo())
           }
+          "openChatGptTab" -> {
+            result.success(openChatGptTab(call.arguments as? String))
+          }
           // "getAvailableRam" -> {
           //   val memoryInfo = getAvailableMemory()
           //   val availMemInMb = memoryInfo.availMem / 1048576L
@@ -159,6 +164,35 @@ private fun decodeExclusionRects(inputRects: List<Map<String, Int>>): List<Rect>
     val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     return ActivityManager.MemoryInfo().also { memoryInfo ->
         activityManager.getMemoryInfo(memoryInfo)
+    }
+  }
+
+  // A partial system browser tab keeps the callback listener's activity visible on supported
+  // browsers. The result of signing in comes exclusively from the verified loopback callback.
+  @Suppress("DEPRECATION")
+  private fun openChatGptTab(url: String?): Boolean {
+    if (url == null) return false
+    val uri = Uri.parse(url)
+    val authorize = uri.scheme == "https" && uri.encodedAuthority == "auth.openai.com" &&
+        uri.encodedPath == "/api/accounts/authorize"
+    val check = uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port in 1..65535 &&
+        uri.userInfo == null && uri.encodedPath == "/browser-check"
+    if (!authorize && !check) return false
+    return try {
+      val browser = CustomTabsClient.getPackageName(this, emptyList<String>()) ?: return false
+      val height = (window.decorView.height * 0.82).toInt().coerceAtLeast(1)
+      val tab = CustomTabsIntent.Builder()
+          .setInitialActivityHeightPx(height, CustomTabsIntent.ACTIVITY_HEIGHT_FIXED)
+          .setShowTitle(true)
+          .build()
+      tab.intent.setPackage(browser)
+      tab.intent.data = uri
+      // Starting for result lets Chrome present a partial tab without a pre-warmed session.
+      startActivityForResult(tab.intent, 0x4354)
+      true
+    } catch (_: RuntimeException) {
+      // Leave the full-browser fallback to Dart. Never log authorization URLs.
+      false
     }
   }
 

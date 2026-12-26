@@ -1,4 +1,5 @@
 // Exercise a real loopback callback and ephemeral test identity. No external traffic or account.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,7 +35,78 @@ class _TestClient implements HttpClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<void> checkBrowserHandoff() async {
+  final browser = HttpClient()..findProxy = (_) => 'DIRECT';
+  try {
+    final progress = <String>[];
+    await ChatGptLogin(onProgress: progress.add).checkBrowser((uri) async {
+      check(uri.scheme == 'http' && uri.host == '127.0.0.1', 'Check left the device');
+      check(uri.path == '/browser-check' && uri.queryParameters.length == 1, 'Unexpected check');
+      final res = await (await browser.getUrl(uri)).close();
+      final page = await utf8.decoder.bind(res).join();
+      check(res.statusCode == 200 && page.contains('Browser connection works'), 'Check failed');
+      check(!page.contains(uri.queryParameters['state']!), 'Reflected state');
+      return true;
+    });
+
+    final login = ChatGptLogin(onProgress: progress.add);
+    final reply = await login
+        .authorize(
+          host: 'test',
+          openBrowser: (url) async {
+            final uri = Uri.parse(url.queryParameters['redirect_uri']!);
+            final callback = uri.replace(
+              queryParameters: {
+                'state': url.queryParameters['state']!,
+                'client_id': 'oaiapp_test',
+                'code': 'first-code',
+              },
+            );
+            final duplicate = Uri.parse('$callback&code=second-code');
+            final res = await (await browser.getUrl(duplicate)).close();
+            check(res.statusCode == 400, 'Accepted repeated parameters');
+            await res.drain<void>();
+            // Leave immediately after sending the request, without reading the response page.
+            final socket = await Socket.connect(uri.host, uri.port);
+            socket.write(
+              'GET ${callback.path}?${callback.query} HTTP/1.1\r\n'
+              'Host: ${callback.authority}\r\nConnection: close\r\n\r\n',
+            );
+            await socket.flush();
+            await socket.close();
+            socket.destroy();
+            return true;
+          },
+        )
+        .timeout(const Duration(seconds: 5));
+    check(reply.code == 'first-code', 'Lost valid reply when the tab closed');
+    check(progress.every((s) => !s.contains('first-code')), 'Leaked code in progress');
+
+    final canceled = ChatGptLogin();
+    final pending = Completer<bool>();
+    try {
+      await canceled
+          .authorize(
+            host: 'test',
+            openBrowser: (uri) {
+              canceled.cancel();
+              return pending.future;
+            },
+          )
+          .timeout(const Duration(seconds: 2));
+      throw StateError('Unexpected sign-in after cancellation');
+    } on CoachError {
+      check(canceled.cancelled, 'Failed to cancel browser launch');
+    } finally {
+      pending.complete(true);
+    }
+  } finally {
+    browser.close(force: true);
+  }
+}
+
 Future<void> main() async {
+  await checkBrowserHandoff();
   final key = JsonWebKey.generate('RS256', keyBitLength: 2048);
   final jwk = key.toJson();
   final jwks = jsonEncode({
@@ -169,7 +241,14 @@ Future<void> main() async {
   try {
     await HttpOverrides.runZoned(() async {
       await accounts.load();
-      await accounts.connect(ChatGptLogin(), launch);
+      final progress = <String>[];
+      await accounts.connect(ChatGptLogin(onProgress: progress.add), launch);
+      check(
+        progress.any((s) => s.contains('Browser reply received')) &&
+            progress.last.contains('Verifying') &&
+            !progress.join().contains('mock-code'),
+        'Missing or unsafe sign-in status',
+      );
       check(accounts.enabled && accounts.active == 'oaiapp_test', 'Missing account');
       await accounts.load();
       final tokens = await Future.wait([
@@ -195,7 +274,7 @@ Future<void> main() async {
       check(accounts.registrations.single == 'oaiapp_test', 'Lost registration');
     }, createHttpClient: (_) => _TestClient(clients.removeLast(), server.port));
     stdout.writeln(
-      'Passed ChatGPT loopback, PKCE, signed identity, denial, rotation and revocation checks.',
+      'Passed ChatGPT browser check, disconnect, cancellation, loopback, PKCE, signed identity, denial, rotation and revocation checks.',
     );
   } finally {
     browser.close(force: true);

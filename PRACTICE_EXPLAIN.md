@@ -1,4 +1,4 @@
-# Practice Explain 2
+# Practice Explain 3
 
 An unofficial, personal Android build of Lichess Mobile. Open **Practice with computer**, play
 a move and wait for the computer to reply. Tap **Explain** beside Hint.
@@ -7,9 +7,14 @@ a move and wait for the computer to reply. Tap **Explain** beside Hint.
   current recommendation when the engine has a line. Names include move numbers and notation.
 - You can add a question such as “Why can’t I push the e-pawn?” before sending. The local
   continuation is shown separately from the AI answer. A follow-up includes the last answer.
-- Choose **ChatGPT plan → Continue with ChatGPT**. Use the system browser on the same
-  phone, approve plan usage, then return to the app. The app receives the OAuth response
-  on a temporary IPv4 loopback port. No credentials go through a developer server.
+- Choose **ChatGPT plan → Continue with ChatGPT**. A system browser tab opens over the
+  app when supported. Approve plan usage on the same phone. Close the tab when it says
+  **Return to Practice Explain 3**. The app accepts the OAuth reply on a temporary IPv4
+  loopback port even if the confirmation page fails to load.
+- If approval spins, close the tab, tap **Cancel** in Explain and run **Check browser
+  connection**. This local check opens a separate temporary port without contacting OpenAI.
+  It tests browser access to the app, independently of the consent page and token exchange.
+  If it fails, try another default browser. Never share the browser URL or sign-in codes.
 - **Explain with ChatGPT** uses the first visible model in that account's catalog and the
   account’s ChatGPT allowance or available credits. The app never switches billing routes
   on its own. Use **Manage usage** to set a limit or see activity. If a session expires,
@@ -32,11 +37,12 @@ a move and wait for the computer to reply. Tap **Explain** beside Hint.
 The **Practice Explain APK** workflow runs on a push to the practice-explain branch. It uses
 the Flutter version from pubspec.yaml and JDK 21, generates sources, analyzes the changed
 areas, runs tests, builds a release APK and verifies the signature and ARM64 package.
-Download the PracticeExplain2-arm64 artifact, extract it, and open PracticeExplain2.apk on
+Download the PracticeExplain3-arm64 artifact, extract it, and open PracticeExplain3.apk on
 a 64-bit ARM Android phone. Allow installation for the file manager if Android prompts you.
-The package org.lichess.mobileV2.explain2 is separate from the Play Store app. Each automated
-build uses a disposable signing key, so uninstall an earlier Practice Explain 2 build if you
-install a new one. This removes the fork's local data. The original Practice Explain and the official app stay installed.
+The package org.lichess.mobileV2.explain3 installs alongside the Play Store app and earlier
+Practice Explain 1 and 2 installs, with separate data. Each automated build uses a disposable
+signing key. Replacing one version 3 build with another requires uninstalling the old version 3
+build, which removes only that installation's local data.
 The build uses upstream development server defaults. Use the official app for login, online
 games, links and notifications.
 

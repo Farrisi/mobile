@@ -211,6 +211,9 @@
          apps it explicitly declares intents for here. See:
          https://developer.android.com/training/package-visibility -->
     <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
         <!-- Lets the Flutter engine resolve text-processing apps (io.flutter.plugin.text.ProcessTextPlugin), see:
              https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT -->
         <intent>

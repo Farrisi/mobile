@@ -11,6 +11,17 @@ class const System._() {
 
   static const instance = System._();
 
+  Future<bool> openChatGptTab(Uri uri) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openChatGptTab', uri.toString()) ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Returns the system total RAM in megabytes.
   Future<int?> getTotalRam() async {
     try {

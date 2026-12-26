@@ -29,22 +29,24 @@ jobs:
         run: |
           flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/src/model/offline_computer lib/src/view/offline_computer test/model/offline_computer
           dart tool/check_openai_coach.dart
+          dart tool/check_plan_requests.dart
+          timeout 90 dart tool/check_chatgpt_signin.dart
           flutter test --no-pub test/model/offline_computer
       - name: Build personal ARM64 APK
         run: bash scripts/build-explain.sh
       - name: Verify Android signature and package
         run: |
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$tools/apksigner" verify --verbose --print-certs PracticeExplain.apk
-          "$tools/aapt" dump badging PracticeExplain.apk > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='org.lichess.mobileV2.explain'" "$RUNNER_TEMP/badging.txt"
+          "$tools/apksigner" verify --verbose --print-certs PracticeExplain2.apk
+          "$tools/aapt" dump badging PracticeExplain2.apk > "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='org.lichess.mobileV2.explain2'" "$RUNNER_TEMP/badging.txt"
           grep "native-code: .*'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
-          sha256sum PracticeExplain.apk | tee PracticeExplain.apk.sha256
+          sha256sum PracticeExplain2.apk | tee PracticeExplain2.apk.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: PracticeExplain-arm64
+          name: PracticeExplain2-arm64
           path: |
-            PracticeExplain.apk
-            PracticeExplain.apk.sha256
+            PracticeExplain2.apk
+            PracticeExplain2.apk.sha256
           retention-days: 14
           if-no-files-found: error

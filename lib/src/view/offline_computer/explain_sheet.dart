@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:fast_immutable_collections/fast_immutable_collections.dart';
 import 'package:lichess_mobile/src/db/secure_storage.dart';
+import 'package:lichess_mobile/src/model/offline_computer/chatgpt_auth.dart';
 import 'package:lichess_mobile/src/model/offline_computer/explain_position.dart';
 import 'package:lichess_mobile/src/model/offline_computer/openai_coach.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class ExplainSheet extends StatefulWidget {
   const ExplainSheet({required this.choices, super.key});
@@ -26,6 +30,99 @@ class _ExplainSheetState extends State<ExplainSheet> {
   bool _saveKey = false;
   bool _loadingKey = true;
 
+  static const _planStorageKey = 'practice.chatgpt.oauth.v1';
+  static final _accounts = ChatGptAccounts(
+    read: () => SecureStorage.instance.read(key: _planStorageKey),
+    write: (data) => SecureStorage.instance.write(key: _planStorageKey, value: data),
+  );
+  bool _usePlan = true;
+  bool _planReady = false;
+  ChatGptLogin? _login;
+  String? _answerModel;
+
+  void _resetAnswer() {
+    _answer = null;
+    _answerModel = null;
+    _error = null;
+  }
+
+  Future<void> _connect([String? client]) async {
+    if (_login != null || _request != null || _loadingKey) return;
+    FocusScope.of(context).unfocus();
+    final login = ChatGptLogin();
+    setState(() {
+      _login = login;
+      _resetAnswer();
+    });
+    try {
+      if (!_planReady) {
+        await _accounts.load();
+        if (!mounted) return;
+        _planReady = true;
+      }
+      await _accounts.connect(
+        login,
+        (uri) => launchUrl(uri, mode: LaunchMode.externalApplication),
+        id: client,
+      );
+      if (!mounted || login.cancelled) return;
+      if (_accounts.showWelcome) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Your ChatGPT plan is connected'),
+            content: const Text(
+              'Explanations use your ChatGPT allowance or eligible credits. Review usage or set a limit for this app in ChatGPT settings.',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Got it')),
+            ],
+          ),
+        );
+        await _accounts.dismissWelcome();
+      }
+    } on CoachError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } on TimeoutException {
+      if (mounted)
+        setState(() => _error = 'Sign-in timed out. Open a fresh sign-in and return here.');
+    } catch (_) {
+      if (mounted)
+        setState(() => _error = 'Could not complete sign-in. Check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => _login = null);
+    }
+  }
+
+  Future<void> _disconnect() async {
+    setState(() {
+      _loadingKey = true;
+      _resetAnswer();
+    });
+    try {
+      final revoked = await _accounts.signOut();
+      if (mounted && !revoked)
+        setState(
+          () => _error = 'Signed out on this phone. Remote sign-out was not confirmed. Disconnect in ChatGPT settings.',
+        );
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Unable to remove the session. Please retry sign-out.');
+    } finally {
+      if (mounted) setState(() => _loadingKey = false);
+    }
+  }
+
+  Future<void> _usage() async {
+    try {
+      if (await launchUrl(
+        Uri.https('chatgpt.com', '/settings/usage'),
+        mode: LaunchMode.externalApplication,
+      ))
+        return;
+    } catch (_) {}
+    if (mounted) setState(() => _error = 'Open ChatGPT settings and select Usage.');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -34,11 +131,15 @@ class _ExplainSheetState extends State<ExplainSheet> {
 
   Future<void> _loadKey() async {
     try {
+      await _accounts.load();
+      if (!mounted) return;
+      _planReady = true;
       final key = await SecureStorage.instance.read(key: _storageKey);
       if (mounted) setState(() => _savedKey = key);
     } catch (_) {
-      if (mounted)
-        setState(() => _error = 'Could not read your saved key. Enter a key to continue.');
+      if (mounted) {
+        setState(() => _error = 'Could not read secure storage. Try again or use an API key.');
+      }
     } finally {
       if (mounted) setState(() => _loadingKey = false);
     }
@@ -63,7 +164,7 @@ class _ExplainSheetState extends State<ExplainSheet> {
   }
 
   Future<void> _send() async {
-    if (_request != null || _loadingKey) return;
+    if (_request != null || _loadingKey || _login != null) return;
     final key = _savedKey ?? _keyField.text.trim();
     final question = _question.text.trim();
     if (_answer != null && question.isEmpty) {
@@ -77,6 +178,28 @@ class _ExplainSheetState extends State<ExplainSheet> {
       _error = null;
     });
     try {
+      if (_usePlan) {
+        final account = _accounts.active;
+        if (account == null || !_accounts.enabled) {
+          throw const CoachError('Connect your ChatGPT plan first.');
+        }
+        final token = await _accounts.accessToken(account);
+        if (!mounted) return;
+        final result = await request.explainWithPlan(
+          token: token,
+          contextJson: _selected.contextJson,
+          question: question,
+          previousAnswer: _answer,
+        );
+        if (!mounted) return;
+        setState(() {
+          _answer = result.answer;
+          _answerModel = result.model;
+          _question.clear();
+        });
+        if (_scroll.hasClients) _scroll.jumpTo(0);
+        return;
+      }
       final answer = await request.explain(
         apiKey: key,
         contextJson: _selected.contextJson,
@@ -114,6 +237,7 @@ class _ExplainSheetState extends State<ExplainSheet> {
 
   @override
   void dispose() {
+    _login?.cancel();
     _request?.close();
     _keyField.dispose();
     _question.dispose();
@@ -123,7 +247,7 @@ class _ExplainSheetState extends State<ExplainSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final busy = _request != null || _loadingKey;
+    final busy = _request != null || _loadingKey || _login != null;
     final theme = Theme.of(context);
     return SafeArea(
       top: false,
@@ -178,14 +302,101 @@ class _ExplainSheetState extends State<ExplainSheet> {
                   ),
                 if (_answer case final answer?) ...[
                   const Divider(height: 24),
-                  Text('OpenAI · ${OpenAiCoach.model}', style: theme.textTheme.labelLarge),
+                  Text(
+                    _usePlan
+                        ? 'ChatGPT · ${_answerModel ?? 'Plan'}'
+                        : 'OpenAI · ${OpenAiCoach.model}',
+                    style: theme.textTheme.labelLarge,
+                  ),
                   const SizedBox(height: 6),
                   SelectableText(answer, style: theme.textTheme.bodyLarge),
                 ],
                 const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final plan in [true, false])
+                      ChoiceChip(
+                        label: Text(plan ? 'ChatGPT plan' : 'API key'),
+                        selected: plan == _usePlan,
+                        onSelected: busy
+                            ? null
+                            : (yes) {
+                                if (!yes) return;
+                                setState(() {
+                                  _usePlan = plan;
+                                  _resetAnswer();
+                                  _keyField.clear();
+                                });
+                              },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
                 if (_loadingKey)
                   const LinearProgressIndicator()
-                else if (_savedKey == null) ...[
+                else if (_usePlan) ...[
+                  if (_login != null) ...[
+                    const LinearProgressIndicator(),
+                    const SizedBox(height: 8),
+                    const Text('Finish sign-in in your browser, then return here.'),
+                    TextButton(onPressed: _login!.cancel, child: const Text('Cancel sign-in')),
+                  ] else ...[
+                    if (_accounts.active case final id?) ...[
+                      Text(
+                        _accounts.enabled ? 'Using ChatGPT plan' : 'Plan access is off',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      Text(_accounts.label(id), overflow: TextOverflow.ellipsis),
+                      if (!_accounts.enabled)
+                        FilledButton(
+                          onPressed: busy ? null : () => _connect(id),
+                          child: const Text('Enable ChatGPT plan usage'),
+                        ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton(onPressed: _usage, child: const Text('Manage usage')),
+                          if (_accounts.enabled)
+                            TextButton(
+                              onPressed: busy ? null : () => _connect(id),
+                              child: const Text('Reconnect'),
+                            ),
+                          TextButton(
+                            onPressed: busy ? null : _disconnect,
+                            child: const Text('Sign out'),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      const Text(
+                        'Use your ChatGPT allowance or eligible credits for move explanations. Sign in and approve plan usage in the browser.',
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    for (final client in _accounts.registrations.where(
+                      (id) => id != _accounts.active,
+                    ))
+                      OutlinedButton(
+                        onPressed: busy ? null : () => _connect(client),
+                        child: Text(
+                          'Continue as ${_accounts.label(client)}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    if (_accounts.registrations.isEmpty)
+                      FilledButton(
+                        onPressed: busy ? null : _connect,
+                        child: const Text('Continue with ChatGPT'),
+                      )
+                    else
+                      TextButton(
+                        onPressed: busy ? null : _connect,
+                        child: const Text('Add another ChatGPT account'),
+                      ),
+                  ],
+                  const SizedBox(height: 10),
+                ] else if (_savedKey == null) ...[
                   TextField(
                     controller: _keyField,
                     enabled: !busy,
@@ -228,7 +439,8 @@ class _ExplainSheetState extends State<ExplainSheet> {
                   ),
                 ),
                 Text(
-                  'Sends positions, moves, engine analysis, your question and any prior answer to OpenAI. API charges apply. AI can be wrong.',
+                  'Sends the position, moves, analysis, question and any prior answer to OpenAI. '
+                  "${_usePlan ? 'Uses your ChatGPT plan or eligible credits.' : 'API charges apply.'} AI can be wrong.",
                   style: theme.textTheme.bodySmall,
                 ),
                 if (_error case final error?) ...[
@@ -240,11 +452,17 @@ class _ExplainSheetState extends State<ExplainSheet> {
                   const LinearProgressIndicator(),
                   const SizedBox(height: 8),
                   const Text('Asking OpenAI…', textAlign: TextAlign.center),
-                ] else
+                ] else if (!_usePlan || (_planReady && _accounts.enabled && _login == null))
                   FilledButton.icon(
                     onPressed: busy ? null : _send,
                     icon: const Icon(Icons.chat_bubble_outline),
-                    label: Text(_answer == null ? 'Explain with OpenAI' : 'Ask follow-up'),
+                    label: Text(
+                      _answer != null
+                          ? 'Ask follow-up'
+                          : _usePlan
+                          ? 'Explain with ChatGPT'
+                          : 'Explain with API key',
+                    ),
                   ),
               ],
             ),

@@ -1,4 +1,4 @@
-# Practice Explain
+# Practice Explain 2
 
 An unofficial, personal Android build of Lichess Mobile. Open **Practice with computer**, play
 a move and wait for the computer to reply. Tap **Explain** beside Hint.
@@ -7,15 +7,23 @@ a move and wait for the computer to reply. Tap **Explain** beside Hint.
   current recommendation when the engine has a line. Names include move numbers and notation.
 - You can add a question such as “Why can’t I push the e-pawn?” before sending. The local
   continuation is shown separately from the AI answer. A follow-up includes the last answer.
-- Use an OpenAI Platform project API key with Responses access and billing. A ChatGPT plan
-  does not include API usage. Paste it only into the app. You can choose encrypted device
-  storage, or leave that off to discard it when you close the sheet. **Remove saved API key**
-  deletes the local copy. Revoke a lost key in your OpenAI account.
-- Tapping **Explain with OpenAI** or **Ask follow-up** sends the selected board and history,
-  available evaluations and legal principal variations, and any question and prior answer
-  directly to OpenAI with storage disabled in the Responses request. No Lichess login, names,
-  cookies or game identifiers are included. Internet access and API charges apply. Each answer
-  may contain errors. Positions restored from disk can lack engine lines.
+- Choose **ChatGPT plan → Continue with ChatGPT**. Use the system browser on the same
+  phone, approve plan usage, then return to the app. The app receives the OAuth response
+  on a temporary IPv4 loopback port. No credentials go through a developer server.
+- **Explain with ChatGPT** uses the first visible model in that account's catalog and the
+  account’s ChatGPT allowance or available credits. The app never switches billing routes
+  on its own. Use **Manage usage** to set a limit or see activity. If a session expires,
+  tap the saved account to reconnect. You can switch accounts or sign out. Sign-out
+  attempts revocation and clears the selected session while retaining its registration.
+- **API key** is optional, separately billed, and uses GPT-5 mini. Remembering this key is
+  optional. ChatGPT sessions are encrypted in device storage to support automatic renewal.
+- Both modes send only the selected board, move history, available engine analysis, optional
+  question and previous answer to OpenAI when you tap Send. The app requests no response
+  storage. No Lichess cookies, account names, or game IDs are attached to these requests.
+  AI explanations can be wrong.
+- The OAuth client follows [OpenAI's open-source integration guide](https://developers.openai.com/siwc/token-sharing-open-source).
+  The tests use a loopback server and temporary test identity. The live browser consent
+  step and subscription eligibility need to be checked on the phone.
 - This build is intended for personal computer practice. No coach is added to online games.
   For a multi-user service, keep provider credentials on a server with authentication and quotas.
 
@@ -24,11 +32,11 @@ a move and wait for the computer to reply. Tap **Explain** beside Hint.
 The **Practice Explain APK** workflow runs on a push to the practice-explain branch. It uses
 the Flutter version from pubspec.yaml and JDK 21, generates sources, analyzes the changed
 areas, runs tests, builds a release APK and verifies the signature and ARM64 package.
-Download the PracticeExplain-arm64 artifact, extract it, and open PracticeExplain.apk on
+Download the PracticeExplain2-arm64 artifact, extract it, and open PracticeExplain2.apk on
 a 64-bit ARM Android phone. Allow installation for the file manager if Android prompts you.
-The package org.lichess.mobileV2.explain is separate from the Play Store app. Each automated
-build uses a disposable signing key, so uninstall an earlier Practice Explain build if you
-install a new one. This removes the fork's local data. The official app stays installed.
+The package org.lichess.mobileV2.explain2 is separate from the Play Store app. Each automated
+build uses a disposable signing key, so uninstall an earlier Practice Explain 2 build if you
+install a new one. This removes the fork's local data. The original Practice Explain and the official app stay installed.
 The build uses upstream development server defaults. Use the official app for login, online
 games, links and notifications.
 
@@ -38,6 +46,8 @@ On Linux with Flutter and the Android SDK configured, start from a clean checkou
     dart run build_runner build
     flutter test test/model/offline_computer
     dart tool/check_openai_coach.dart
+    dart tool/check_plan_requests.dart
+    dart tool/check_chatgpt_signin.dart
     bash scripts/build-explain.sh
 
 The script makes temporary changes under android/ and restores them on exit. Do not run

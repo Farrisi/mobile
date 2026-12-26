@@ -15,6 +15,7 @@ import 'package:lichess_mobile/src/model/engine/practice_comment.dart';
 import 'package:lichess_mobile/src/model/game/game_board_params.dart';
 import 'package:lichess_mobile/src/model/game/offline_computer_game.dart';
 import 'package:lichess_mobile/src/model/lobby/game_setup_preferences.dart';
+import 'package:lichess_mobile/src/model/offline_computer/explain_position.dart';
 import 'package:lichess_mobile/src/model/offline_computer/offline_computer_clock.dart';
 import 'package:lichess_mobile/src/model/offline_computer/offline_computer_game_controller.dart';
 import 'package:lichess_mobile/src/model/offline_computer/offline_computer_game_preferences.dart';
@@ -30,6 +31,7 @@ import 'package:lichess_mobile/src/utils/navigation.dart';
 import 'package:lichess_mobile/src/utils/screen.dart';
 import 'package:lichess_mobile/src/view/analysis/analysis_screen.dart';
 import 'package:lichess_mobile/src/view/game/status_l10n.dart';
+import 'package:lichess_mobile/src/view/offline_computer/explain_sheet.dart';
 import 'package:lichess_mobile/src/view/offline_computer/opponent_settings.dart';
 import 'package:lichess_mobile/src/widgets/adaptive_action_sheet.dart';
 import 'package:lichess_mobile/src/widgets/adaptive_bottom_sheet.dart';
@@ -375,6 +377,28 @@ class const _BottomBar({required final VoidCallback onNewGame}) extends Consumer
           icon: CupertinoIcons.lightbulb,
           highlighted: gameState.hintSquare != null,
         ),
+        if (gameState.game.practiceMode)
+          BottomBarButton(
+            label: 'Explain',
+            icon: Icons.chat_bubble_outline,
+            showLabel: true,
+            onTap:
+                gameState.isEvaluatingMove ||
+                    gameState.isEngineThinking ||
+                    (gameState.stepCursor == 0 && gameState.currentAnalysis?.eval?.bestMove == null)
+                ? null
+                : () {
+                    final choices = ExplainPosition.choices(gameState.game, gameState.stepCursor);
+                    if (choices.isEmpty) return;
+                    showAdaptiveBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      showDragHandle: true,
+                      useSafeArea: true,
+                      builder: (_) => ExplainSheet(choices: choices),
+                    );
+                  },
+          ),
       ],
     );
   }

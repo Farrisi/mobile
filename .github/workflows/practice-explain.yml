@@ -1,0 +1,50 @@
+name: Practice Explain APK
+on:
+  push:
+    branches: [practice-explain]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: 21
+          distribution: temurin
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version-file: pubspec.yaml
+          cache: true
+      - name: Resolve dependencies and generate Dart sources
+        run: |
+          flutter pub get
+          dart run build_runner build
+      - name: Analyze and test Explain
+        run: |
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/src/model/offline_computer lib/src/view/offline_computer test/model/offline_computer
+          dart tool/check_openai_coach.dart
+          flutter test --no-pub test/model/offline_computer
+      - name: Build personal ARM64 APK
+        run: bash scripts/build-explain.sh
+      - name: Verify Android signature and package
+        run: |
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose --print-certs PracticeExplain.apk
+          "$tools/aapt" dump badging PracticeExplain.apk > "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='org.lichess.mobileV2.explain'" "$RUNNER_TEMP/badging.txt"
+          grep "native-code: .*'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
+          sha256sum PracticeExplain.apk | tee PracticeExplain.apk.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: PracticeExplain-arm64
+          path: |
+            PracticeExplain.apk
+            PracticeExplain.apk.sha256
+          retention-days: 14
+          if-no-files-found: error
